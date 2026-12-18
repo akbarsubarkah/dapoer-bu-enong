@@ -1,0 +1,908 @@
+// Dapoer Bu Enong — Prisma schema
+// PostgreSQL + UUID + Decimal untuk uang + timestamptz.
+// Jalankan: npx prisma migrate dev --name init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── ENUMS ─────────────────────────────
+
+enum UserRole {
+  ADMIN
+  CASHIER
+  KITCHEN
+  COURIER
+  CUSTOMER
+}
+
+enum OrderSource {
+  ONLINE
+  POS
+}
+
+enum FulfillmentType {
+  DELIVERY
+  PICKUP
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PREPARING
+  READY
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  COD
+  BANK_TRANSFER
+  QRIS
+  CASH
+}
+
+enum PaymentStatus {
+  PENDING
+  WAITING_VERIFICATION
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum DeliveryStatus {
+  PENDING
+  ASSIGNED
+  IN_TRANSIT
+  DELIVERED
+  FAILED
+}
+
+enum MovementType {
+  INITIAL
+  IN
+  OUT
+  ADJUSTMENT
+  SALE
+  SALE_REVERT
+  PURCHASE
+  WASTE
+  OPNAME
+  RETURN
+}
+
+enum InventoryItemType {
+  PRODUCT
+  INGREDIENT
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+}
+
+enum KitchenTicketStatus {
+  WAITING
+  PREPARING
+  READY
+  COMPLETED
+  CANCELLED
+}
+
+enum NotificationType {
+  ORDER_NEW
+  ORDER_STATUS
+  PAYMENT
+  LOW_STOCK
+  OUT_OF_STOCK
+  CANCEL
+  SYSTEM
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
+enum PurchaseStatus {
+  RECEIVED
+  CANCELLED
+}
+
+enum ScheduleType {
+  ASAP
+  SCHEDULED
+}
+
+// ───────────────────────────── AUTH & CUSTOMERS ─────────────────────────────
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  name         String
+  email        String    @unique
+  phone        String?
+  passwordHash String
+  role         UserRole  @default(CASHIER)
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime? @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @db.Timestamptz(3)
+  deletedAt    DateTime? @db.Timestamptz(3)
+
+  customer        Customer?
+  ordersCreated   Order[]             @relation("OrderCreatedBy")
+  stockMovements  StockMovement[]
+  purchases       Purchase[]
+  deliveries      Delivery[]          @relation("DeliveryCourier")
+  paymentsVerified Payment[]          @relation("PaymentVerifiedBy")
+  notifications   Notification[]
+  auditLogs       AuditLog[]
+  deliveryProofs  DeliveryProof[]
+  expenses        Expense[]
+
+  @@index([role])
+  @@map("users")
+}
+
+model Customer {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String?   @unique @db.Uuid
+  name      String
+  phone     String    @unique
+  email     String?
+  notes     String?
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
+  deletedAt DateTime? @db.Timestamptz(3)
+
+  user        User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  addresses   CustomerAddress[]
+  orders      Order[]
+  reviews     Review[]
+  voucherUsages VoucherUsage[]
+
+  @@index([phone])
+  @@index([name])
+  @@map("customers")
+}
+
+model CustomerAddress {
+  id            String    @id @default(uuid()) @db.Uuid
+  customerId    String    @db.Uuid
+  label         String    @default("Rumah")
+  recipientName String
+  phone         String
+  address       String
+  kecamatan     String
+  village       String?
+  landmark      String?
+  lat           Decimal?  @db.Decimal(10, 7)
+  lng           Decimal?  @db.Decimal(10, 7)
+  isDefault     Boolean   @default(false)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @db.Timestamptz(3)
+  deletedAt     DateTime? @db.Timestamptz(3)
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@map("customer_addresses")
+}
+
+// ───────────────────────────── CATALOG ─────────────────────────────
+
+model Category {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String
+  slug        String    @unique
+  description String?
+  imageUrl    String?
+  sortOrder   Int       @default(0)
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+  deletedAt   DateTime? @db.Timestamptz(3)
+
+  products Product[]
+
+  @@map("categories")
+}
+
+model Unit {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  symbol    String   @unique
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  products     Product[]
+  ingredients  Ingredient[]
+  recipeItems  RecipeItem[]
+
+  @@map("units")
+}
+
+model Product {
+  id              String    @id @default(uuid()) @db.Uuid
+  categoryId      String    @db.Uuid
+  name            String
+  slug            String    @unique
+  sku             String    @unique
+  barcode         String?
+  description     String    @default("")
+  imageUrl        String?
+  priceCost       Decimal   @default(0) @db.Decimal(14, 2)
+  priceSell       Decimal   @db.Decimal(14, 2)
+  pricePromo      Decimal?  @db.Decimal(14, 2)
+  unitId          String?   @db.Uuid
+  trackStock      Boolean   @default(true)
+  isActive        Boolean   @default(true)
+  isAvailable     Boolean   @default(true)
+  isFeatured      Boolean   @default(false)
+  prepTimeMinutes Int       @default(15)
+  soldCount       Int       @default(0)
+  ratingAvg       Decimal   @default(0) @db.Decimal(3, 2)
+  ratingCount     Int       @default(0)
+  sortOrder       Int       @default(0)
+  createdAt       DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @db.Timestamptz(3)
+  deletedAt       DateTime? @db.Timestamptz(3)
+
+  category          Category          @relation(fields: [categoryId], references: [id])
+  unit              Unit?             @relation(fields: [unitId], references: [id])
+  images            ProductImage[]
+  variants          ProductVariant[]
+  recipe            Recipe?
+  inventoryBalance  InventoryBalance?
+  orderItems        OrderItem[]
+  reviews           Review[]
+  stockMovements    StockMovement[]
+
+  @@index([categoryId])
+  @@index([isActive, isAvailable])
+  @@index([name])
+  @@map("products")
+}
+
+model ProductImage {
+  id        String   @id @default(uuid()) @db.Uuid
+  productId String   @db.Uuid
+  url       String
+  alt       String?
+  sortOrder Int      @default(0)
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+  @@map("product_images")
+}
+
+model ProductVariant {
+  id         String   @id @default(uuid()) @db.Uuid
+  productId  String   @db.Uuid
+  name       String
+  priceDelta Decimal  @default(0) @db.Decimal(14, 2)
+  isDefault  Boolean  @default(false)
+  isActive   Boolean  @default(true)
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+
+  @@index([productId])
+  @@map("product_variants")
+}
+
+// ───────────────────────────── INVENTORY & RECIPES ─────────────────────────────
+
+model Ingredient {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String
+  sku         String?   @unique
+  unitId      String    @db.Uuid
+  costPerUnit Decimal   @default(0) @db.Decimal(14, 4)
+  minStock    Decimal   @default(0) @db.Decimal(14, 3)
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+  deletedAt   DateTime? @db.Timestamptz(3)
+
+  unit             Unit              @relation(fields: [unitId], references: [id])
+  recipeItems      RecipeItem[]
+  purchaseItems    PurchaseItem[]
+  inventoryBalance InventoryBalance?
+  stockMovements   StockMovement[]
+
+  @@index([name])
+  @@map("ingredients")
+}
+
+model Recipe {
+  id        String   @id @default(uuid()) @db.Uuid
+  productId String   @unique @db.Uuid
+  name      String
+  yieldQty  Decimal  @default(1) @db.Decimal(14, 3)
+  notes     String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  product Product      @relation(fields: [productId], references: [id], onDelete: Cascade)
+  items   RecipeItem[]
+
+  @@map("recipes")
+}
+
+model RecipeItem {
+  id           String   @id @default(uuid()) @db.Uuid
+  recipeId     String   @db.Uuid
+  ingredientId String   @db.Uuid
+  quantity     Decimal  @db.Decimal(14, 3)
+  unitId       String   @db.Uuid
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  recipe     Recipe     @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id])
+  unit       Unit       @relation(fields: [unitId], references: [id])
+
+  @@unique([recipeId, ingredientId])
+  @@map("recipe_items")
+}
+
+model InventoryBalance {
+  id           String            @id @default(uuid()) @db.Uuid
+  itemType     InventoryItemType
+  productId    String?           @unique @db.Uuid
+  ingredientId String?           @unique @db.Uuid
+  quantity     Decimal           @default(0) @db.Decimal(14, 3)
+  minStock     Decimal           @default(0) @db.Decimal(14, 3)
+  createdAt    DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime          @updatedAt @db.Timestamptz(3)
+
+  product    Product?    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  ingredient Ingredient? @relation(fields: [ingredientId], references: [id], onDelete: Cascade)
+
+  @@index([itemType])
+  @@map("inventory_balances")
+}
+
+model StockMovement {
+  id            String            @id @default(uuid()) @db.Uuid
+  itemType      InventoryItemType
+  productId     String?           @db.Uuid
+  ingredientId  String?           @db.Uuid
+  movementType  MovementType
+  quantity      Decimal           @db.Decimal(14, 3) // + masuk, - keluar
+  balanceAfter  Decimal           @db.Decimal(14, 3)
+  unitCost      Decimal?          @db.Decimal(14, 4)
+  referenceType String?
+  referenceId   String?
+  notes         String?
+  createdById   String?           @db.Uuid
+  createdAt     DateTime          @default(now()) @db.Timestamptz(3)
+
+  product    Product?    @relation(fields: [productId], references: [id], onDelete: SetNull)
+  ingredient Ingredient? @relation(fields: [ingredientId], references: [id], onDelete: SetNull)
+  createdBy  User?       @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([itemType, createdAt])
+  @@index([productId])
+  @@index([ingredientId])
+  @@index([referenceType, referenceId])
+  @@map("stock_movements")
+}
+
+model Supplier {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String
+  contactName String?
+  phone       String?
+  address     String?
+  notes       String?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(3)
+  deletedAt   DateTime? @db.Timestamptz(3)
+
+  purchases Purchase[]
+
+  @@map("suppliers")
+}
+
+model Purchase {
+  id             String         @id @default(uuid()) @db.Uuid
+  purchaseNumber String         @unique
+  supplierId     String?        @db.Uuid
+  purchaseDate   DateTime       @db.Timestamptz(3)
+  status         PurchaseStatus @default(RECEIVED)
+  total          Decimal        @default(0) @db.Decimal(14, 2)
+  notes          String?
+  createdById    String?        @db.Uuid
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @db.Timestamptz(3)
+
+  supplier  Supplier?      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  createdBy User?          @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  items     PurchaseItem[]
+
+  @@index([purchaseDate])
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id           String  @id @default(uuid()) @db.Uuid
+  purchaseId   String  @db.Uuid
+  ingredientId String  @db.Uuid
+  quantity     Decimal @db.Decimal(14, 3)
+  unitCost     Decimal @db.Decimal(14, 4)
+  subtotal     Decimal @db.Decimal(14, 2)
+
+  purchase   Purchase   @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  ingredient Ingredient @relation(fields: [ingredientId], references: [id])
+
+  @@index([purchaseId])
+  @@map("purchase_items")
+}
+
+// ───────────────────────────── ORDERS & FULFILLMENT ─────────────────────────────
+
+model Order {
+  id                String          @id @default(uuid()) @db.Uuid
+  orderNumber       String          @unique
+  source            OrderSource     @default(ONLINE)
+  fulfillment       FulfillmentType @default(DELIVERY)
+  status            OrderStatus     @default(PENDING)
+  paymentStatus     PaymentStatus   @default(PENDING)
+  customerId        String?         @db.Uuid
+  customerName      String
+  customerPhone     String
+  customerEmail     String?
+  guestToken        String          @unique
+  address           String?
+  kecamatan         String?
+  village           String?
+  landmark          String?
+  lat               Decimal?        @db.Decimal(10, 7)
+  lng               Decimal?        @db.Decimal(10, 7)
+  deliveryZoneId    String?         @db.Uuid
+  deliveryZoneName  String?
+  deliveryFee       Decimal         @default(0) @db.Decimal(14, 2)
+  subtotal          Decimal         @default(0) @db.Decimal(14, 2)
+  discount          Decimal         @default(0) @db.Decimal(14, 2)
+  total             Decimal         @default(0) @db.Decimal(14, 2)
+  voucherId         String?         @db.Uuid
+  voucherCode       String?
+  notes             String?
+  kitchenNotes      String?
+  scheduleType      ScheduleType    @default(ASAP)
+  scheduledAt       DateTime?       @db.Timestamptz(3)
+  createdById       String?         @db.Uuid
+  confirmedAt       DateTime?       @db.Timestamptz(3)
+  preparingAt       DateTime?       @db.Timestamptz(3)
+  readyAt           DateTime?       @db.Timestamptz(3)
+  outForDeliveryAt  DateTime?       @db.Timestamptz(3)
+  deliveredAt       DateTime?       @db.Timestamptz(3)
+  cancelledAt       DateTime?       @db.Timestamptz(3)
+  cancelReason      String?
+  stockDeductedAt   DateTime?       @db.Timestamptz(3)
+  stockRestoredAt   DateTime?       @db.Timestamptz(3)
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
+
+  customer       Customer?             @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  deliveryZone   DeliveryZone?         @relation(fields: [deliveryZoneId], references: [id], onDelete: SetNull)
+  voucher        Voucher?              @relation(fields: [voucherId], references: [id], onDelete: SetNull)
+  createdBy      User?                 @relation("OrderCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  items          OrderItem[]
+  statusHistory  OrderStatusHistory[]
+  delivery       Delivery?
+  payment        Payment?
+  kitchenTicket  KitchenTicket?
+  voucherUsage   VoucherUsage?
+  reviews        Review[]
+
+  @@index([status])
+  @@index([source])
+  @@index([createdAt])
+  @@index([customerPhone])
+  @@index([deliveredAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  orderId     String  @db.Uuid
+  productId   String? @db.Uuid
+  productName String
+  productSku  String?
+  variantId   String? @db.Uuid
+  variantName String?
+  unitPrice   Decimal @db.Decimal(14, 2)
+  costPrice   Decimal @default(0) @db.Decimal(14, 4) // snapshot HPP per unit
+  quantity    Int
+  discount    Decimal @default(0) @db.Decimal(14, 2)
+  notes       String?
+  subtotal    Decimal @db.Decimal(14, 2)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  order     Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product   Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variant   ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  ticketItems KitchenTicketItem[]
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+model OrderStatusHistory {
+  id            String       @id @default(uuid()) @db.Uuid
+  orderId       String       @db.Uuid
+  fromStatus    OrderStatus?
+  toStatus      OrderStatus
+  note          String?
+  changedById   String?      @db.Uuid
+  changedByName String?
+  createdAt     DateTime     @default(now()) @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("order_status_history")
+}
+
+model Delivery {
+  id            String         @id @default(uuid()) @db.Uuid
+  orderId       String         @unique @db.Uuid
+  courierId     String?        @db.Uuid
+  courierName   String?
+  recipientName String
+  phone         String
+  address       String
+  kecamatan     String
+  village       String?
+  landmark      String?
+  lat           Decimal?       @db.Decimal(10, 7)
+  lng           Decimal?       @db.Decimal(10, 7)
+  zoneName      String?
+  fee           Decimal        @default(0) @db.Decimal(14, 2)
+  status        DeliveryStatus @default(PENDING)
+  assignedAt    DateTime?      @db.Timestamptz(3)
+  departedAt    DateTime?      @db.Timestamptz(3)
+  arrivedAt     DateTime?      @db.Timestamptz(3)
+  notes         String?
+  receiverName  String?
+  createdAt     DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime       @updatedAt @db.Timestamptz(3)
+
+  order   Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  courier User?           @relation("DeliveryCourier", fields: [courierId], references: [id], onDelete: SetNull)
+  proofs  DeliveryProof[]
+
+  @@index([status])
+  @@map("deliveries")
+}
+
+model DeliveryProof {
+  id           String   @id @default(uuid()) @db.Uuid
+  deliveryId   String   @db.Uuid
+  imageUrl     String
+  note         String?
+  uploadedById String?  @db.Uuid
+  receiverName String?
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  delivery   Delivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  uploadedBy User?    @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([deliveryId])
+  @@map("delivery_proofs")
+}
+
+// ───────────────────────────── PAYMENTS ─────────────────────────────
+
+model Payment {
+  id             String        @id @default(uuid()) @db.Uuid
+  paymentNumber  String        @unique
+  orderId        String        @unique @db.Uuid
+  method         PaymentMethod
+  status         PaymentStatus @default(PENDING)
+  amount         Decimal       @db.Decimal(14, 2)
+  receivedAmount Decimal?      @db.Decimal(14, 2)
+  changeAmount   Decimal?      @db.Decimal(14, 2)
+  reference      String?
+  notes          String?
+  paidAt         DateTime?     @db.Timestamptz(3)
+  verifiedAt     DateTime?     @db.Timestamptz(3)
+  verifiedById   String?       @db.Uuid
+  verifiedByName String?
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
+
+  order        Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  verifiedBy   User?          @relation("PaymentVerifiedBy", fields: [verifiedById], references: [id], onDelete: SetNull)
+  proofs       PaymentProof[]
+
+  @@index([status])
+  @@index([paidAt])
+  @@map("payments")
+}
+
+model PaymentProof {
+  id          String   @id @default(uuid()) @db.Uuid
+  paymentId   String   @db.Uuid
+  imageUrl    String
+  note        String?
+  uploadedBy  String?
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@map("payment_proofs")
+}
+
+// ───────────────────────────── FINANCE ─────────────────────────────
+
+model ExpenseCategory {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  expenses Expense[]
+
+  @@map("expense_categories")
+}
+
+model Expense {
+  id             String   @id @default(uuid()) @db.Uuid
+  expenseNumber  String   @unique
+  categoryId     String   @db.Uuid
+  date           DateTime @db.Timestamptz(3)
+  description    String
+  amount         Decimal  @db.Decimal(14, 2)
+  paymentMethod  String?
+  reference      String?
+  createdById    String?  @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  category  ExpenseCategory @relation(fields: [categoryId], references: [id])
+  createdBy User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([date])
+  @@map("expenses")
+}
+
+// ───────────────────────────── PROMOS & REVIEWS ─────────────────────────────
+
+model Voucher {
+  id            String       @id @default(uuid()) @db.Uuid
+  code          String       @unique
+  name          String
+  description   String?
+  discountType  DiscountType
+  discountValue Decimal      @db.Decimal(14, 2)
+  minPurchase   Decimal      @default(0) @db.Decimal(14, 2)
+  maxDiscount   Decimal?     @db.Decimal(14, 2)
+  quota         Int?
+  usedCount     Int          @default(0)
+  startsAt      DateTime?    @db.Timestamptz(3)
+  expiresAt     DateTime?    @db.Timestamptz(3)
+  isActive      Boolean      @default(true)
+  createdAt     DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime     @updatedAt @db.Timestamptz(3)
+
+  orders Order[]
+  usages VoucherUsage[]
+
+  @@map("vouchers")
+}
+
+model VoucherUsage {
+  id             String   @id @default(uuid()) @db.Uuid
+  voucherId      String   @db.Uuid
+  orderId        String   @unique @db.Uuid
+  customerId     String?  @db.Uuid
+  discountAmount Decimal  @db.Decimal(14, 2)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  voucher  Voucher   @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  order    Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([voucherId])
+  @@map("voucher_usages")
+}
+
+model Review {
+  id           String   @id @default(uuid()) @db.Uuid
+  productId    String   @db.Uuid
+  orderId      String?  @db.Uuid
+  customerId   String?  @db.Uuid
+  customerName String
+  rating       Int
+  comment      String?
+  isPublished  Boolean  @default(true)
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  product  Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  order    Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([productId])
+  @@map("reviews")
+}
+
+// ───────────────────────────── NOTIFICATIONS & WHATSAPP ─────────────────────────────
+
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  userId    String?          @db.Uuid
+  title     String
+  message   String
+  type      NotificationType @default(SYSTEM)
+  link      String?
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now()) @db.Timestamptz(3)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([isRead, createdAt])
+  @@map("notifications")
+}
+
+model NotificationLog {
+  id               String             @id @default(uuid()) @db.Uuid
+  channel          String             @default("WHATSAPP")
+  recipientType    String             @default("CUSTOMER")
+  recipientName    String?
+  recipientPhone   String
+  templateKey      String
+  message          String
+  status           NotificationStatus @default(PENDING)
+  providerResponse String?
+  error            String?
+  attempts         Int                @default(0)
+  idempotencyKey   String             @unique
+  orderId          String?            @db.Uuid
+  nextAttemptAt    DateTime?          @db.Timestamptz(3)
+  sentAt           DateTime?          @db.Timestamptz(3)
+  createdAt        DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime           @updatedAt @db.Timestamptz(3)
+
+  @@index([status, nextAttemptAt])
+  @@index([orderId])
+  @@map("notification_logs")
+}
+
+// ───────────────────────────── KITCHEN ─────────────────────────────
+
+model KitchenTicket {
+  id           String              @id @default(uuid()) @db.Uuid
+  orderId      String              @unique @db.Uuid
+  ticketNumber String
+  status       KitchenTicketStatus @default(WAITING)
+  notes        String?
+  createdAt    DateTime            @default(now()) @db.Timestamptz(3)
+  startedAt    DateTime?           @db.Timestamptz(3)
+  readyAt      DateTime?           @db.Timestamptz(3)
+  completedAt  DateTime?           @db.Timestamptz(3)
+
+  order Order               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  items KitchenTicketItem[]
+
+  @@index([status])
+  @@map("kitchen_tickets")
+}
+
+model KitchenTicketItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  ticketId    String  @db.Uuid
+  orderItemId String? @db.Uuid
+  productName String
+  variantName String?
+  quantity    Int
+  notes       String?
+
+  ticket    KitchenTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  orderItem OrderItem?    @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
+
+  @@index([ticketId])
+  @@map("kitchen_ticket_items")
+}
+
+// ───────────────────────────── SETTINGS, ZONES, AUDIT, IDEMPOTENCY ─────────────────────────────
+
+model BusinessSetting {
+  id                 String   @id @default("default")
+  businessName       String   @default("Dapoer Bu Enong")
+  tagline            String   @default("Masakan Rumahan, Rasa Istimewa.")
+  logoUrl            String?
+  bannerUrl          String?
+  address            String   @default("Jiput, Kabupaten Pandeglang, Banten")
+  whatsappNumber     String   @default("6283127392492")
+  contactEmail       String?
+  contactPhone       String?
+  hoursOpen          String   @default("08:00")
+  hoursClose         String   @default("20:00")
+  storeStatusMode    String   @default("AUTO")
+  operatingDays      Json     @default("[1,2,3,4,5,6,0]")
+  holidays           Json     @default("[]")
+  minOrder           Decimal  @default(0) @db.Decimal(14, 2)
+  deliveryRadiusKm   Decimal? @db.Decimal(6, 2)
+  cancellationPolicy String   @default("Pesanan dapat dibatalkan selama belum masuk tahap pengiriman.")
+  bankAccounts       Json     @default("[]")
+  qrisInfo           Json     @default("{}")
+  socialMedia        Json     @default("{}")
+  updatedAt          DateTime @updatedAt @db.Timestamptz(3)
+  updatedBy          String?
+
+  @@map("business_settings")
+}
+
+model DeliveryZone {
+  id              String   @id @default(uuid()) @db.Uuid
+  name            String
+  kecamatan       String
+  villages        Json     @default("[]")
+  fee             Decimal  @default(0) @db.Decimal(14, 2)
+  minOrder        Decimal  @default(0) @db.Decimal(14, 2)
+  freeDeliveryMin Decimal? @db.Decimal(14, 2)
+  isActive        Boolean  @default(true)
+  sortOrder       Int      @default(0)
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @db.Timestamptz(3)
+
+  orders Order[]
+
+  @@index([kecamatan])
+  @@map("delivery_zones")
+}
+
+model AuditLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String?  @db.Uuid
+  userName  String?
+  action    String
+  entity    String
+  entityId  String?
+  before    Json?
+  after     Json?
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([entity, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model IdempotencyKey {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique
+  scope       String
+  requestHash String?
+  statusCode  Int?
+  response    Json?
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt   DateTime? @db.Timestamptz(3)
+
+  @@index([scope, key])
+  @@map("idempotency_keys")
+}
